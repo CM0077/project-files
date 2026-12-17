@@ -1,0 +1,73 @@
+name: Private research
+
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/private-review.yml']
+  schedule:
+    - cron: '41 4 * * 0'
+  workflow_dispatch:
+    inputs:
+      kind:
+        description: "Learning report or historical replay"
+        type: choice
+        options: [learning, intraday, delivery, smoke]
+        default: learning
+        required: true
+      replay_date:
+        description: "Completed NSE trading date (YYYY-MM-DD) for replay"
+        type: string
+        required: false
+      symbols:
+        description: "Fixed NSE sample (maximum 20 tickers) for replay"
+        type: string
+        required: false
+
+env:
+  DAILY_SCAN_PRIVATE_ORIGIN: ${{ secrets.DAILY_SCAN_PRIVATE_ORIGIN }}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: owner-only-upstox-research
+  cancel-in-progress: false
+
+jobs:
+  research:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install requirements
+        run: python -m pip install 'pandas>=2.2,<3' 'numpy>=1.26,<3' 'requests>=2.32,<3' 'reportlab>=4,<5'
+      - name: Verify research context and time cutoffs
+        run: python -m unittest discover -s tests -p 'test_external_context.py' -v
+      - name: Overlay the isolated research modules
+        run: cp ops/research-engine/provider_*.py .
+      - name: Private Upstox research only
+        env:
+          DAILY_SCAN_PUBLISH_TOKEN: ${{ secrets.DAILY_SCAN_PUBLISH_TOKEN }}
+          DAILY_SCAN_EXTERNAL_RATE_EVENTS: ${{ github.workspace }}/research/rate_events.json
+          INPUT_KIND: ${{ inputs.kind }}
+          INPUT_DATE: ${{ inputs.replay_date }}
+          INPUT_SYMBOLS: ${{ inputs.symbols }}
+        run: |
+          set -euo pipefail
+          umask 077
+          case "$GITHUB_EVENT_NAME" in
+            push) python provider_owner_research.py learning ;;
+            schedule) python provider_owner_research.py learning ;;
+            workflow_dispatch)
+              flags=()
+              if [[ -n "$INPUT_DATE" ]]; then flags+=(--date "$INPUT_DATE"); fi
+              if [[ -n "$INPUT_SYMBOLS" ]]; then flags+=(--symbols "$INPUT_SYMBOLS"); fi
+              python provider_owner_research.py "$INPUT_KIND" "${flags[@]}" ;;
+            *) exit 1 ;;
+          esac

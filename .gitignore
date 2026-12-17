@@ -1,0 +1,47 @@
+# Local configuration and credentials
+.env
+.env.*
+*.env
+.dev.vars*
+.envrc
+*.key
+*.pem
+*.p12
+*.pfx
+*.token
+*credentials*.json
+*secrets*.json
+*.sqlite*
+*.db
+*.db-*
+*.dump
+.wrangler/
+wrangler.toml
+wrangler.json*
+/private/
+/runtime/
+/secrets/
+# Local caches and virtual environments
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+node_modules/
+.pytest_cache/
+.cache/
+.DS_Store
+*.log
+# Generated contents stay out of source control
+/site/
+/reports/
+/docs/*.html
+/docs/*.json
+/*.csv
+!/directory_index.csv
+/*.json
+!/calendar_dates.json
+*.pdf
+*.zip
+*.bundle
+*.tar
+*.tar.gz

@@ -1,0 +1,20 @@
+{
+  "verified_through_ist": "2026-12-16T07:29:00+05:30",
+  "coverage_from_ist": "2026-12-10T00:30:00+05:30",
+  "events": [
+    {
+      "bank": "RBI",
+      "known_from": "2026-12-05T00:00:00+05:30",
+      "change_bp": 50,
+      "label": "4 Dec 2026: repo rate 6.00% (+50 bp). Next midnight used as a conservative availability cutoff.",
+      "source": "https://www.rbi.org.in/Scripts/BS_PressReleaseDisplay.aspx?prid=64116"
+    },
+    {
+      "bank": "Fed",
+      "known_from": "2026-12-10T00:30:00+05:30",
+      "change_bp": 25,
+      "label": "9 Dec 2026 US time: federal funds target 4.00-4.25% (+25 bp).",
+      "source": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261209a.htm"
+    }
+  ]
+}

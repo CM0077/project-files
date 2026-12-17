@@ -1,0 +1,112 @@
+name: Private process
+run-name: Private process (${{ github.event_name == 'workflow_dispatch' && (inputs.mode == 'intraday' && (inputs.opening_backup && 'intraday backup' || 'intraday manual') || inputs.mode) || (github.event.schedule == '19 3 * * 1-5' && 'intraday' || (github.event.schedule == '04 10 * * 1-5' || github.event.schedule == '27 10 * * 1-5') && 'close' || 'delivery') }})
+
+on:
+  schedule:
+    - cron: '19 3 * * 1-5' # 08:49 IST; first possible signal 09:20
+    - cron: '04 10 * * 1-5' # 15:34 IST; private Intraday close report
+    - cron: '40 10 * * 1-5' # 16:10 IST; completed daily bars
+    - cron: '27 10 * * 1-5' # 15:57 IST close retry
+    - cron: '12 11 * * 1-5' # 16:42 IST delivery retry
+    - cron: '07 13 * * 1-5' # 18:37 IST if daily candles were delayed
+    - cron: '17 16 * * 1-5' # 21:47 IST last same-day attempt
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Private scan mode"
+        type: choice
+        options: [intraday, delivery, close]
+        required: true
+        default: delivery
+      report_backup:
+        description: "Optional IST session date for an idempotent after-close check"
+        type: string
+        required: false
+      opening_backup:
+        description: "Run the full Intraday session when called by the opening backup"
+        type: boolean
+        required: false
+        default: false
+
+env:
+  DAILY_SCAN_PRIVATE_ORIGIN: ${{ secrets.DAILY_SCAN_PRIVATE_ORIGIN }}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: daily-scan-upstox-owner-${{ inputs.mode || (github.event.schedule == '19 3 * * 1-5' && 'intraday' || (github.event.schedule == '04 10 * * 1-5' || github.event.schedule == '27 10 * * 1-5') && 'close' || 'delivery') }}
+  cancel-in-progress: false
+
+jobs:
+  owner-scan:
+    name: Scan privately with Upstox only
+    runs-on: ubuntu-latest
+    timeout-minutes: 358
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install scanner requirements
+        run: python -m pip install 'pandas>=2.2,<3' 'numpy>=1.26,<3' 'requests>=2.32,<3' 'reportlab>=4,<5'
+      - name: Validate rules without live credentials
+        run: python -m unittest discover -s tests -p 'test_provider*.py' -v
+      - name: Run and publish to the owner-only view
+        env:
+          DAILY_SCAN_PUBLISH_TOKEN: ${{ secrets.DAILY_SCAN_PUBLISH_TOKEN }}
+          SCAN_MODE: ${{ inputs.mode || (github.event.schedule == '19 3 * * 1-5' && 'intraday' || (github.event.schedule == '04 10 * * 1-5' || github.event.schedule == '27 10 * * 1-5') && 'close' || 'delivery') }}
+          REPORT_BACKUP: ${{ inputs.report_backup }}
+          JOB_EVENT: ${{ github.event_name }}
+          OPENING_BACKUP: ${{ inputs.opening_backup }}
+        run: |
+          set -euo pipefail
+          umask 077
+          case "$SCAN_MODE" in intraday|delivery|close) ;; *) exit 1 ;; esac
+          d="$(mktemp -d)"
+          trap 'rm -rf "$d"' EXIT
+          if [[ -n "$REPORT_BACKUP" && ( "$SCAN_MODE" == intraday || "$REPORT_BACKUP" != "$(TZ=Asia/Kolkata date +%F)" ) ]]; then exit 0; fi
+          if [[ "$JOB_EVENT" == schedule || "$OPENING_BACKUP" == true || -n "$REPORT_BACKUP" ]]; then
+            python provider_schedule.py "$SCAN_MODE" "$d/skip"
+            if [[ -e "$d/skip" ]]; then exit 0; fi
+          fi
+          flags=()
+          if [[ "$OPENING_BACKUP" == true && "$SCAN_MODE" != intraday ]]; then
+            echo "The opening backup only supports the Intraday scanner."
+            exit 2
+          fi
+          if [[ "$SCAN_MODE" == intraday && ( "$JOB_EVENT" == schedule || "$OPENING_BACKUP" == true ) ]]; then
+            flags+=("--watch")
+          fi
+          rc=0
+          python provider_owner_scan.py "$SCAN_MODE" --cloud-owner --out "$d/snapshot.json" "${flags[@]}" || rc=$?
+          if (( rc == 2 )); then
+            echo "::warning::Owner WAIT published. No completed scan inferred."
+            if [[ "$SCAN_MODE" != intraday && ( "$JOB_EVENT" == schedule || -n "$REPORT_BACKUP" ) ]]; then exit 2; fi
+          elif (( rc != 0 )); then
+            exit "$rc"
+          elif [[ -s "$d/snapshot.json" ]]; then
+            python - "$d/snapshot.json" <<'VERIFY'
+          import json,sys
+          from pathlib import Path
+          from provider_owner_job import OwnerJob
+          result=json.loads(Path(sys.argv[1]).read_text())
+          m=result["metrics"]
+          print("Owner verification",result["mode"],result.get("session"),m.get("liquidity_received"),m.get("eligibility_universe"),m.get("received"),m.get("universe"),len(result.get("historical_sample",{}).get("groups",{})))
+          if result.get("private_pdf"):
+              from time import sleep
+              for pause in (1,10,25,30):
+                  sleep(pause)
+                  if result["private_pdf"]["name"] in OwnerJob().state(result["mode"]).get("report_files",[]):
+                      print("Private report receipt verified")
+                      break
+              else:
+                  sys.exit("Missing private report receipt after publication")
+          VERIFY
+            echo "Owner result published."
+          else
+            echo "The entry window ended before a scan could publish."
+          fi

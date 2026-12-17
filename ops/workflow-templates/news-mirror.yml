@@ -1,0 +1,71 @@
+name: Update private news
+on:
+  schedule:
+    - cron: '12,42 * * * *'
+  push:
+    branches: [main]
+    paths: ['.github/workflows/news-mirror.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: daily-scan-private-news-mirror
+  cancel-in-progress: false
+jobs:
+  mirror:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+          sparse-checkout: share-key
+      - uses: actions/checkout@v4
+        with:
+          ref: market-impact-feed
+          path: news-source
+          persist-credentials: false
+          sparse-checkout: docs/market-impact.json
+          sparse-checkout-cone-mode: false
+      - name: Validate and mirror only the editorial feed
+        env:
+          DAILY_SCAN_PRIVATE_ORIGIN: ${{ secrets.DAILY_SCAN_PRIVATE_ORIGIN }}
+          DAILY_SCAN_PUBLISH_TOKEN: ${{ secrets.DAILY_SCAN_PUBLISH_TOKEN }}
+        run: |
+          python - <<'PY'
+          import json, os, sys
+          from datetime import datetime, timedelta, timezone
+          from pathlib import Path
+          from urllib.parse import urlsplit
+          path = Path("news-source/docs/market-impact.json")
+          if path.is_symlink() or not path.is_file() or path.stat().st_size > 32768:
+              raise SystemExit("The editorial feed file is invalid.")
+          payload = path.read_bytes()
+          feed = json.loads(payload)
+          checked = datetime.fromisoformat(feed["checked_at"])
+          now = datetime.now(timezone.utc)
+          if checked.tzinfo is None or not now - timedelta(hours=8) <= checked <= now + timedelta(minutes=5):
+              raise SystemExit("The source is out of date; the served edition was retained.")
+          if feed.get("version") != 1 or feed.get("status") not in {"verified", "partial"}:
+              raise SystemExit("Unknown editorial feed version or state.")
+          items = feed.get("items")
+          if not isinstance(items, list) or len(items) > 4 or (not items and feed["status"] == "partial"):
+              raise SystemExit("Invalid or incomplete editorial edition.")
+          categories = {"CRUDE","TRADE","INDIA_TAX","RBI","FED","INFLATION","FX","GLOBAL","INDIA_POLICY"}
+          states = {"confirmed","announced","proposed","in_force","market_move"}
+          for item in items:
+              stamp = datetime.fromisoformat(item["published_at"])
+              link = urlsplit(item["url"])
+              if (stamp.tzinfo is None or not checked - timedelta(hours=37) <= stamp <= checked + timedelta(minutes=5)
+                  or link.scheme != "https" or not link.hostname or link.username or link.password
+                  or item.get("category") not in categories or item.get("status") not in states
+                  or not 0 < len(item["headline"]) <= 110 or not 0 < len(item["impact"]) <= 205):
+                  raise SystemExit("An editorial story failed validation.")
+          sys.path.insert(0, "share-key")
+          from publish_news import transfer
+          transfer(os.environ["DAILY_SCAN_PRIVATE_ORIGIN"], os.environ["DAILY_SCAN_PUBLISH_TOKEN"],
+                   "PUT", "market-impact.json", payload)
+          print("Verified editorial edition mirrored:", feed["checked_at"], "| items:", len(items))
+          PY

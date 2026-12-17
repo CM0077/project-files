@@ -1,0 +1,38 @@
+name: Private output checks
+on:
+  schedule:
+    - cron: '54 3 * * 1-5' # 09:24 IST
+    - cron: '08 9 * * 1-5' # 14:38 IST
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/private-receipts.yml']
+env:
+  DAILY_SCAN_PRIVATE_ORIGIN: ${{ secrets.DAILY_SCAN_PRIVATE_ORIGIN }}
+
+permissions:
+  contents: read
+jobs:
+  receipts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install 'pandas>=2.2,<3' 'numpy>=1.26,<3'
+      - name: Validate the owner release with synthetic data
+        if: github.event_name == 'push'
+        run: |
+          python -m pip install 'reportlab>=4,<5' 'requests>=2.32,<3'
+          python -m unittest discover -s tests -p 'test_provider*.py'
+          node --test share-key/test-private-rpc.mjs
+      - name: Verify private publication receipts
+        env:
+          DAILY_SCAN_PUBLISH_TOKEN: ${{ secrets.DAILY_SCAN_PUBLISH_TOKEN }}
+          CHECK: ${{ github.event_name == 'push' && 'release' || github.event.schedule == '08 9 * * 1-5' && 'full' || 'open' }}
+        run: python provider_verify.py "$CHECK"
