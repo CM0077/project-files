@@ -8,8 +8,6 @@ on:
     - cron: '40 10 * * 1-5' # 16:10 IST; completed daily bars
     - cron: '27 10 * * 1-5' # 15:57 IST close retry
     - cron: '12 11 * * 1-5' # 16:42 IST delivery retry
-    - cron: '07 13 * * 1-5' # 18:37 IST if daily candles were delayed
-    - cron: '17 16 * * 1-5' # 21:47 IST last same-day attempt
   workflow_dispatch:
     inputs:
       mode:
@@ -41,6 +39,7 @@ concurrency:
 jobs:
   owner-scan:
     name: Scan privately with Upstox only
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
     timeout-minutes: 358
     steps:
@@ -66,6 +65,12 @@ jobs:
           set -euo pipefail
           umask 077
           case "$SCAN_MODE" in intraday|delivery|close) ;; *) exit 1 ;; esac
+          # Recheck after setup. A delayed run must not contact the feed after cutoff.
+          hhmm="$(TZ=Asia/Kolkata date +%H%M)"
+          if (( 10#$hhmm >= 1700 )); then
+            echo "::notice::The 17:00 IST cutoff has passed. No market data requested."
+            exit 0
+          fi
           d="$(mktemp -d)"
           trap 'rm -rf "$d"' EXIT
           if [[ -n "$REPORT_BACKUP" && ( "$SCAN_MODE" == intraday || "$REPORT_BACKUP" != "$(TZ=Asia/Kolkata date +%F)" ) ]]; then exit 0; fi
